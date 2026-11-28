@@ -90,7 +90,9 @@ class MatchCacheTests(unittest.TestCase):
             (cache_dir / "matches.json").write_text(
                 json.dumps({key: 174310003}), encoding="utf-8"
             )
-            with mock.patch.object(dm, "CACHE_DIR", cache_dir):
+            cfg = {"api_base": "", "cors_proxy": "", "app_id": "", "app_secret": ""}
+            with mock.patch.multiple(dm, CACHE_DIR=cache_dir, _load_config=lambda: cfg), \
+                 mock.patch.dict("os.environ", DANMAKU_API_ROUTE="cors"):
                 self.assertIsNone(dm.cache_get(key))
                 dm.cache_put(key, 174310001)
 

@@ -68,14 +68,15 @@ python3 install.py
 
 ### 手动安装
 
-把两个文件放到 mpv 配置目录就行：
+把脚本包复制到 mpv 配置目录：
 
 ```
 <mpv-config>/
 └── scripts/
     └── dandanplay/
         ├── main.lua            # 来自本仓库 scripts/dandanplay/
-        └── danmaku_helper.py
+        ├── danmaku_helper.py
+        └── danmaku_routes.py
 ```
 
 mpv 会把 `scripts/dandanplay/` 当作脚本包整体加载，不需要任何 init/require 步骤。
@@ -142,31 +143,25 @@ mpv 开始播放时脚本会尝试匹配：
 | 文件 | 用途 |
 |---|---|
 | `danmaku-settings.json` | 全局默认设置（面板修改后会写回） |
-| `danmaku-config.json` | CORS 代理地址 |
+| `danmaku-config.json` | API 基础地址和 CORS 代理地址 |
 | `danmaku-credentials.json` | dandanplay AppId / AppSecret（如已申请） |
 
 `filter_keywords`（关键词过滤）只能从 `danmaku-settings.json` 编辑，支持 fnmatch 通配符（`*`、`?`、`[abc]`），整段文字匹配。完整字段参考 `examples/danmaku-settings.json`。
 
-## 强烈建议：申请你自己的 dandanplay AppId
+## API 线路
 
-**默认情况下脚本使用的是上游 Izumiko/Jellyfin-Danmaku 慷慨提供的 CORS 代理 CloudFlare Worker（`ddplay-api.930524.xyz`）。** 这个代理在服务端帮我们做了 dandanplay v2 API 所需的 HMAC 鉴权，让未注册的客户端也能直接查询。开箱即用很方便，但有两个问题：
+没有官方凭据时，助手通过 `api_base` 首选 [Kaloscope](https://github.com/kaloscope/danmaku)，遇到超时、限流或 HTTP 5xx 等临时故障才用 `cors_proxy` 切到 [Izumiko/Jellyfin-Danmaku](https://github.com/Izumiko/Jellyfin-Danmaku/tree/HEAD/worker)。感谢两个项目提供弹弹 Play 的代签和缓存服务。正常搜索但没有结果时不会换线路。
 
-1. **是别人帮你撑着的免费服务**。如果本脚本变得流行，请求量大了可能会被限流或下线。
-2. **你的弹幕功能依赖于它的可用性**。任何让代理失联的事（DNS、证书、维护者不再维护…）都会导致你的弹幕功能不可用，而你自己无法修。
+```json
+{
+  "api_base": "https://danmaku.kaloscope.org",
+  "cors_proxy": "https://ddplay-api.930524.xyz/cors/"
+}
+```
 
-**正确做法是去申请你自己的 dandanplay AppId**：
+可在播放器启动环境中用 `DANMAKU_API_ROUTE` 固定线路：`auto`（默认）、`kaloscope`（内置地址）、`api`（配置的 `api_base`）、`cors`（配置的 CORS Worker）或 `direct`（需要官方凭据）。把 `api_base` 设为空字符串可在代理模式下只用 CORS。其他自定义 API 默认不跨源回退，以免用错不同库的分集 ID。
 
-1. 按 [开放平台文档](https://doc.dandanplay.com/open/) 给 `kaedei@dandanplay.net` 发邮件申请 AppId / AppSecret（1–3 天审核）。
-2. 拿到之后，在 mpv 配置目录下：
-   ```bash
-   cp danmaku-credentials.json.example danmaku-credentials.json
-   $EDITOR danmaku-credentials.json   # 填上 app_id 和 app_secret
-   ```
-3. 重启 mpv。helper 会用 HMAC-SHA256 自己签名，直连 `api.dandanplay.net`，CORS 代理这一段被完全绕开。
-
-直连模式同时还更快（少一跳）也更隐私（请求只到 dandanplay，不经过第三方 worker）。
-
-如果你更倾向自己部署 CORS 代理，可以把 [Izumiko 的 `cf_worker.js`](https://github.com/Izumiko/Jellyfin-Danmaku/blob/master/cf_worker.js) 部署到自己的 CloudFlare Workers 账号，再把 URL 填到 `danmaku-config.json` 的 `cors_proxy` 字段。
+需要私有直连时，在[弹弹 Play 开放平台](https://doc.dandanplay.com/open/)申请 AppId 和 AppSecret，并填写 `danmaku-credentials.json`。配置凭据后，自动模式只走官方直连；公共代理不会收到这些凭据。
 
 ## 故障排查
 
@@ -190,7 +185,8 @@ mpv-dandanplay-danmaku/
 ├── scripts/
 │   └── dandanplay/                 # 真正的 mpv 脚本包
 │       ├── main.lua
-│       └── danmaku_helper.py
+│       ├── danmaku_helper.py
+│       └── danmaku_routes.py
 ├── examples/
 │   ├── danmaku-config.json
 │   ├── danmaku-credentials.json

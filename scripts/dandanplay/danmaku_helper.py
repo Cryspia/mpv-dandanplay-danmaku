@@ -36,7 +36,6 @@ import re
 import sys
 import time
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, asdict
 from typing import Any
@@ -56,16 +55,9 @@ if hasattr(sys.stdout, "reconfigure"):
 # ============================================================================
 # Constants & defaults — match upstream Izumiko/Jellyfin-Danmaku
 # ============================================================================
-DDP_API = "https://api.dandanplay.net"
-USER_AGENT = "mpv-dandanplay-danmaku/1.0"
-
-# Default CORS-proxying CF Worker. This proxy bundles dandanplay v2 auth
-# server-side so unauthenticated clients can still query the API. We use
-# this only as a FALLBACK when the user hasn't registered their own AppId
-# yet — once they do, we go direct to dandanplay (out of courtesy: not
-# burdening a third party's free worker, and resilient to its eventual
-# shutdown / URL change).
-DEFAULT_CORS_PROXY = "https://ddplay-api.930524.xyz/cors/"
+# Windows embedded Python may not put the script bundle on sys.path.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from danmaku_routes import KALOSCOPE_API, fetch_json, routes_for
 
 # Cross-platform path resolution:
 #   - mpv config dir (settings, proxy/credentials JSON):
@@ -104,18 +96,15 @@ def _cache_dir() -> pathlib.Path:
 #
 #   1) <mpv-config>/danmaku-config.json  (general config — proxy URL etc.,
 #      written by the installer with sensible defaults)
-#         {"cors_proxy": "https://...your-proxy.../cors/"}
+#         {"api_base": "https://danmaku.kaloscope.org",
+#          "cors_proxy": "https://...your-proxy.../cors/"}
 #
 #   2) <mpv-config>/danmaku-credentials.json  (user-supplied AppId pair —
 #      NEVER written by the installer)
 #         {"app_id": "<from kaedei@dandanplay.net>",
 #          "app_secret": "<from kaedei@dandanplay.net>"}
 #
-# Resolution at request time:
-#   - If app_id + app_secret are present → go direct to api.dandanplay.net
-#     with HMAC signing. CORS proxy is ignored.
-#   - Else if cors_proxy is set → proxy the request.
-#   - Else error.
+# DANMAKU_API_ROUTE can force a route instead of using automatic selection.
 _MPV_CFG = _mpv_config_dir()
 CONFIG_FILE = pathlib.Path(os.environ.get(
     "DANMAKU_CONFIG_FILE", str(_MPV_CFG / "danmaku-config.json")))
@@ -216,6 +205,11 @@ def _match_cache_key(key: str) -> str:
     # v1 could cache a season-number search fragment by positional index
     # (for example S03E01 -> the API-filtered episode 3). Keep the old data in
     # place for diagnostics, but never trust it after the matching fix.
+    route = routes_for(_load_config())[0]
+    if route.name == "api":
+        # Episode IDs are not portable between compatible APIs.
+        scope = hashlib.sha256(route.base.encode("utf-8")).hexdigest()[:16]
+        return f"{_MATCH_CACHE_VERSION}::api-{scope}::{key}"
     return f"{_MATCH_CACHE_VERSION}::{key}"
 
 
@@ -313,6 +307,7 @@ def _load_config() -> dict:
     """Resolve config from env vars, danmaku-config.json, and the
     separate danmaku-credentials.json (latter overrides earlier)."""
     cfg = {
+        "api_base": KALOSCOPE_API,
         "cors_proxy": os.environ.get("DANMAKU_CORS_PROXY", ""),
         "app_id":     os.environ.get("DANMAKU_APP_ID", ""),
         "app_secret": os.environ.get("DANMAKU_APP_SECRET", ""),
@@ -320,6 +315,7 @@ def _load_config() -> dict:
     if CONFIG_FILE.is_file():
         try:
             d = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            cfg["api_base"] = d.get("api_base", cfg["api_base"])
             for k in ("cors_proxy", "app_id", "app_secret"):
                 if d.get(k):
                     cfg[k] = d[k]
@@ -333,10 +329,6 @@ def _load_config() -> dict:
                     cfg[k] = d[k]
         except Exception as e:
             log(f"credentials file unreadable ({e})")
-    # If user has neither creds nor proxy configured, fall back to the
-    # default proxy so out-of-the-box install works.
-    if not cfg["cors_proxy"] and not (cfg["app_id"] and cfg["app_secret"]):
-        cfg["cors_proxy"] = DEFAULT_CORS_PROXY
     return cfg
 
 
@@ -349,67 +341,8 @@ def _sign(path: str, app_id: str, app_secret: str) -> dict[str, str]:
     return {"X-AppId": app_id, "X-Timestamp": ts, "X-Signature": sig}
 
 
-def _build_url(path_with_query: str) -> tuple[str, dict[str, str]]:
-    """Returns (final_url, extra_headers). PRIORITY: when AppId+AppSecret
-    are configured, go direct to api.dandanplay.net with HMAC signing
-    (don't burden the CORS proxy). Fall back to proxy when no creds."""
-    cfg = _load_config()
-    base = DDP_API + path_with_query
-    if cfg["app_id"] and cfg["app_secret"]:
-        # The path used for signing is the URL path without query string
-        sig_path = urllib.parse.urlsplit(base).path
-        return base, _sign(sig_path, cfg["app_id"], cfg["app_secret"])
-    if cfg["cors_proxy"]:
-        return cfg["cors_proxy"].rstrip("/") + "/" + base, {}
-    raise RuntimeError(
-        "no AppId/AppSecret and no CORS proxy configured. "
-        f"Either create {CREDENTIALS_FILE} with your dandanplay creds, "
-        f"or set cors_proxy in {CONFIG_FILE}.")
-
-
-# Transient-failure retry. The CORS proxy and dandanplay itself both drop
-# connections sporadically (TLS EOF, 502/503, read timeout), and a single
-# unlucky request used to surface as a flat "no match" that the user had to
-# resolve by hand. Retry a couple of times with a short backoff before
-# giving up; 4xx responses are the server telling us the request is wrong,
-# so those fail immediately.
-_HTTP_ATTEMPTS = 3
-_HTTP_BACKOFF = (0.7, 1.8)   # seconds to wait after attempt 1 and 2
-
-
 def _http_get_json(path_with_query: str, *, timeout: float = 15.0) -> Any:
-    url, extra = _build_url(path_with_query)
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": USER_AGENT,
-        **extra,
-    }
-    last_exc: Exception | None = None
-    for attempt in range(_HTTP_ATTEMPTS):
-        # Re-sign per attempt: the HMAC signature embeds a timestamp and
-        # the server rejects stale ones, so a retry must not reuse headers
-        # minted before the backoff sleep.
-        if attempt:
-            url, extra = _build_url(path_with_query)
-            headers.update(extra)
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            if e.code < 500:
-                raise            # 4xx: our request is wrong, retrying won't help
-            last_exc = e
-        except (urllib.error.URLError, TimeoutError, ConnectionError,
-                json.JSONDecodeError) as e:
-            last_exc = e
-        if attempt < _HTTP_ATTEMPTS - 1:
-            wait = _HTTP_BACKOFF[attempt]
-            log(f"request failed ({last_exc}); retrying in {wait}s "
-                f"({attempt + 2}/{_HTTP_ATTEMPTS})")
-            time.sleep(wait)
-    assert last_exc is not None
-    raise last_exc
+    return fetch_json(path_with_query, _load_config(), _sign, log, timeout=timeout)
 
 
 def ddp_search_episodes(anime: str) -> list[dict]:
@@ -453,8 +386,8 @@ def ddp_search_anime(keyword: str) -> list[dict]:
 def ddp_get_comments(episode_id: int, ch_convert: int = 1) -> list[dict]:
     """Fetch all comments for an episode. Returns list of {p, m} dicts."""
     path_q = (f"/api/v2/comment/{episode_id}"
-              f"?withRelated=true&chConvert={ch_convert}")
-    data = _http_get_json(path_q, timeout=25.0)
+              f"?withRelated=true&from=0&chConvert={ch_convert}")
+    data = _http_get_json(path_q, timeout=35.0)
     return data.get("comments", [])
 
 
@@ -1752,17 +1685,9 @@ def cmd_load_xml(args) -> int:
 
 def cmd_check(args) -> int:
     """Quick health check: can we reach the API, and via which path?"""
-    cfg = _load_config()
-    if cfg["app_id"] and cfg["app_secret"]:
-        log(f"auth: direct (HMAC signed) — AppId={cfg['app_id'][:6]}...")
-    elif cfg["cors_proxy"]:
-        log(f"auth: via CORS proxy → {cfg['cors_proxy']}")
-        log("  (configure $CREDENTIALS_FILE with your own dandanplay AppId "
-            "to switch to direct API)".replace("$CREDENTIALS_FILE", str(CREDENTIALS_FILE)))
-    else:
-        log("no AppId and no CORS proxy — cannot make API calls")
-        print("NO_CONFIG")
-        return 1
+    routes = routes_for(_load_config())
+    log("API route order: " + " -> ".join(
+        f"{r.name} ({urllib.parse.urlsplit(r.base).hostname})" for r in routes))
     try:
         animes = ddp_search_episodes("test")
         log(f"  → search returned {len(animes)} animes")

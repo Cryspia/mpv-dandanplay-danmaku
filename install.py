@@ -26,7 +26,7 @@ REPO_DIR = pathlib.Path(__file__).resolve().parent
 BUNDLE_SRC = REPO_DIR / "scripts" / "dandanplay"
 EXAMPLES_DIR = REPO_DIR / "examples"
 
-REQUIRED_FILES = ("main.lua", "danmaku_helper.py")
+REQUIRED_FILES = ("main.lua", "danmaku_helper.py", "danmaku_routes.py")
 SEED_CONFIGS = ("danmaku-config.json", "danmaku-settings.json")
 SEED_EXAMPLES = ("danmaku-credentials.json",)  # written as .example only
 

@@ -129,14 +129,15 @@ Restart mpv (or `jellyfin-mpv-shim`) and you're done.
 
 ### Manual install
 
-Copy two files into your mpv config dir and you're ready:
+Copy the bundle into your mpv config dir:
 
 ```
 <mpv-config>/
 └── scripts/
     └── dandanplay/
         ├── main.lua            # from this repo's scripts/dandanplay/
-        └── danmaku_helper.py
+        ├── danmaku_helper.py
+        └── danmaku_routes.py
 ```
 
 mpv treats `scripts/dandanplay/` as a script bundle — the directory IS
@@ -233,49 +234,27 @@ The script reads three JSON files from your mpv config directory:
 | File | Purpose |
 |---|---|
 | `danmaku-settings.json` | per-installation defaults (panel writes to it) |
-| `danmaku-config.json` | CORS proxy URL |
+| `danmaku-config.json` | API base and CORS proxy URL |
 | `danmaku-credentials.json` | dandanplay AppId/AppSecret (if you have them) |
 
 `filter_keywords` is editable here only — fnmatch wildcards (`*`, `?`,
 `[abc]`); whole-text match. See `examples/danmaku-settings.json` for
 the full reference.
 
-## Strongly recommended: register your own dandanplay AppId
+## API Routing
 
-**By default this script uses the CORS-proxy CloudFlare Worker
-generously kept online by upstream Izumiko/Jellyfin-Danmaku
-(`ddplay-api.930524.xyz`).** That proxy bundles dandanplay's HMAC v2
-auth on the server side, so unauthenticated clients can still query.
-This is convenient out-of-the-box but has two downsides:
+Without official credentials, the helper tries [Kaloscope](https://github.com/kaloscope/danmaku) via `api_base`, then [Izumiko/Jellyfin-Danmaku](https://github.com/Izumiko/Jellyfin-Danmaku/tree/HEAD/worker) via `cors_proxy` on transient errors such as timeouts, rate limits, and HTTP 5xx. Both projects host and cache requests to the official DandanPlay API. A successful search with no matches does not trigger failover.
 
-1. **It's a free service kindly hosted by someone else.** If the script
-   becomes popular enough that traffic burdens that endpoint, the
-   proxy may be rate-limited or shut down.
-2. **You depend on its continued availability.** Anything that breaks
-   the proxy (DNS, certs, the maintainer moving on) breaks danmaku for
-   you, and you can't fix it.
+```json
+{
+  "api_base": "https://danmaku.kaloscope.org",
+  "cors_proxy": "https://ddplay-api.930524.xyz/cors/"
+}
+```
 
-**The right thing to do is register your own dandanplay AppId**:
+Set `DANMAKU_API_ROUTE` in the player's launch environment to force a route: `auto` (default), `kaloscope` (built-in URL), `api` (configured `api_base`), `cors` (configured CORS Worker), or `direct` (official credentials required). Set `api_base` to an empty string to leave only CORS in proxy mode. Other custom API bases are used without proxy failover because episode IDs may refer to a different catalog.
 
-1. Email `kaedei@dandanplay.net` requesting an AppId / AppSecret per
-   the [open platform docs](https://doc.dandanplay.com/open/) (1–3 day
-   approval).
-2. Once approved, in your mpv config dir:
-   ```bash
-   cp danmaku-credentials.json.example danmaku-credentials.json
-   $EDITOR danmaku-credentials.json   # fill in app_id and app_secret
-   ```
-3. Restart mpv. The helper now signs requests itself with HMAC-SHA256
-   and goes direct to `api.dandanplay.net`. The CORS proxy is bypassed
-   entirely.
-
-Direct API mode is also faster (no extra hop) and more private (your
-queries only hit dandanplay, not a third-party worker).
-
-If you'd rather self-host the CORS proxy, deploy
-[Izumiko's `cf_worker.js`](https://github.com/Izumiko/Jellyfin-Danmaku/blob/master/cf_worker.js)
-to your own CloudFlare Workers account and put its URL in
-`danmaku-config.json`'s `cors_proxy` field.
+For private, signed access, obtain an AppId and AppSecret from the [DandanPlay developer platform](https://doc.dandanplay.com/open/) and enter them in `danmaku-credentials.json`. With credentials, automatic mode uses the official API only. Public routes never receive those credentials.
 
 ## Troubleshooting
 
@@ -309,7 +288,8 @@ mpv-dandanplay-danmaku/
 ├── scripts/
 │   └── dandanplay/                 # mpv script bundle (the deliverable)
 │       ├── main.lua
-│       └── danmaku_helper.py
+│       ├── danmaku_helper.py
+│       └── danmaku_routes.py
 ├── examples/
 │   ├── danmaku-config.json
 │   ├── danmaku-credentials.json
