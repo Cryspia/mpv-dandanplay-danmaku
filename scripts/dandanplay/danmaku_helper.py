@@ -101,8 +101,7 @@ def _cache_dir() -> pathlib.Path:
 #
 #   2) <mpv-config>/danmaku-credentials.json  (user-supplied AppId pair —
 #      NEVER written by the installer)
-#         {"app_id": "<from kaedei@dandanplay.net>",
-#          "app_secret": "<from kaedei@dandanplay.net>"}
+#         {"app_id": "<developer AppId>", "app_secret": "<developer AppSecret>"}
 #
 # DANMAKU_API_ROUTE can force a route instead of using automatic selection.
 _MPV_CFG = _mpv_config_dir()

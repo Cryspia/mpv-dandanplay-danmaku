@@ -105,11 +105,10 @@ def install() -> int:
             print(f"  wrote example: {dst}")
 
     print("\nInstall complete. Restart mpv (or shim) to load the script.")
-    print(f"\nDefault uses upstream's CORS proxy. To switch to your own AppId:")
-    print(f"  1. email kaedei@dandanplay.net to request AppId/AppSecret")
-    print(f"  2. cp '{cfg}/danmaku-credentials.json.example' \\\n"
-          f"        '{cfg}/danmaku-credentials.json'")
-    print(f"  3. fill in app_id / app_secret\n")
+    print("\nAutomatic routing: official API with credentials; otherwise Kaloscope, then CORS.")
+    print("Set DANMAKU_API_ROUTE to kaloscope or cors to pin a proxy.")
+    print("For official credentials, see https://doc.dandanplay.com/open/")
+    print(f"Set app_id and app_secret in {cfg / 'danmaku-credentials.json'}.")
     return 0
 
 
